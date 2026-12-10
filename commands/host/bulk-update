@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #ddev-generated
-## Description: Sync, update (composer update, updb, cex), deploy, commit and push every drupal-remote project next to this one
+## Description: Run composer update in every drupal-remote project next to this one; sync, updb, cex, deploy, commit and push those with updates
 ## Usage: bulk-update
 ## Example: "ddev bulk-update" from ~/sites/a lists ~/sites/*, ~/sites/*/* and ~/sites/*/*/* projects that have this add-on, then asks before updating them
 #
@@ -9,7 +9,9 @@
 # project's .ddev/.env.drupal-remote leaves it out.
 # A project with uncommitted changes (untracked files included) or behind its
 # upstream is not touched; otherwise everything the run changes is committed
-# and pushed after the deploy.
+# and pushed after the deploy. If `composer update` changes nothing, the run
+# moves on to the next project right away: no database sync, updb, cex,
+# deploy, commit or push.
 # A failing step aborts the current project and the run moves on to the next
 # one. Projects that were stopped before the run are stopped again afterwards.
 # Progress and the final summary are also written to bulk-update.log in the
@@ -78,7 +80,7 @@ done
 for site in ${SKIPPED[@]+"${SKIPPED[@]}"}; do
   echo "  -  ${site} (skipped: REMOTE_BULK_UPDATE=false)"
 done
-read -r -p "Sync, update, deploy, commit and push these ${#SITES[@]} projects? [y/N] " ANSWER
+read -r -p "Update these ${#SITES[@]} projects, then sync, deploy, commit and push those with updates? [y/N] " ANSWER
 if [[ "${ANSWER}" != [yY]* ]]; then
   echo "Nothing done."
   exit 0
@@ -139,21 +141,31 @@ check_git() {
   fi
 }
 
-# commit_updates: commits everything the run changed; the tree was clean before.
-commit_updates() {
-  git add -A || return 1
-  if git diff --cached --quiet; then
-    echo "Nothing to commit."
-    return 0
+# check_updates: lists what `composer update` changed and sets UPDATED;
+# check_git made sure the tree was clean before.
+check_updates() {
+  local changes
+  changes="$(git status --porcelain)" || return 1
+  if [[ -z "${changes}" ]]; then
+    echo "No Composer updates, nothing else to do."
+    UPDATED=0
+  else
+    printf '%s\n' "${changes}"
+    UPDATED=1
   fi
-  git commit -q -m "Bulk automatic updates applied" &&
+}
+
+# commit_updates: commits everything the run changed.
+commit_updates() {
+  git add -A &&
+    git commit -q -m "Bulk automatic updates applied" &&
     git --no-pager show --stat --format='%h %s' HEAD
 }
 
 # update_site <dir relative to SCAN_ROOT>
 update_site() {
   local started=0 rc
-  STEP_NO=0 STEP_COUNT=8 FAILED_STEP="" STOP_FAILED=0
+  STEP_NO=0 STEP_COUNT=9 FAILED_STEP="" STOP_FAILED=0 UPDATED=0
 
   if ! cd "${SCAN_ROOT}/$1"; then
     FAILED_STEP="'cd ${SCAN_ROOT}/$1'"
@@ -161,7 +173,7 @@ update_site() {
   fi
   if [[ "$(ddev describe -j 2>/dev/null | jq -r '.raw.status')" != running ]]; then
     started=1
-    STEP_COUNT=9
+    STEP_COUNT=10
   fi
   step check_git || return 1
 
@@ -173,18 +185,24 @@ update_site() {
     DDEV_STARTS=$(( DDEV_STARTS + 1 ))
     (( ! INTERRUPTED )) && step ddev start
   fi &&
-    # updb and cex must run on a copy of the production database; files
-    # aren't needed, so --database rather than --files.
-    step ddev sync-from-remote --database &&
     step ddev composer update &&
-    step ddev drush updb -y &&
-    step ddev drush cex -y &&
-    # Give Mutagen time to copy the exported config to the host, which is
-    # where `ddev deploy` rsyncs from.
+    # Give Mutagen time to copy composer.lock to the host, where check_updates
+    # looks.
     sleep 5 &&
-    step ddev deploy &&
-    step commit_updates &&
-    step git push
+    step check_updates &&
+    if (( UPDATED )); then
+      # updb and cex must run on a copy of the production database; files
+      # aren't needed, so --database rather than --files.
+      step ddev sync-from-remote --database &&
+        step ddev drush updb -y &&
+        step ddev drush cex -y &&
+        # Give Mutagen time to copy the exported config to the host, which is
+        # where `ddev deploy` rsyncs from.
+        sleep 5 &&
+        step ddev deploy &&
+        step commit_updates &&
+        step git push
+    fi
   rc=$?
 
   if (( started )); then
@@ -212,7 +230,11 @@ for i in "${!SITES[@]}"; do
   site_start=${SECONDS}
   log "${BOLD:-}" "==> [$(( i + 1 ))/${#SITES[@]}] ${site}  ($(date '+%H:%M:%S'), run time $(elapsed "${RUN_START}"))"
   if update_site "${site}"; then
-    result="OK           ${site}"
+    if (( UPDATED )); then
+      result="OK           ${site}"
+    else
+      result="NO UPDATES   ${site}"
+    fi
   elif (( INTERRUPTED )); then
     result="INTERRUPTED  ${site}${FAILED_STEP:+ at ${FAILED_STEP}}"
   else
@@ -229,7 +251,7 @@ done
 log "${BOLD:-}" "==> Summary (total $(elapsed "${RUN_START}"), log: ${LOG})"
 for result in "${RESULTS[@]}"; do
   case "${result}" in
-    OK*) color=${GREEN:-} ;;
+    OK* | "NO UPDATES"*) color=${GREEN:-} ;;
     SKIPPED*) color="" ;;
     *) color=${RED:-} ;;
   esac

@@ -92,13 +92,14 @@ if ($site_env !== 'live') {
 
 1. Check that the git repo has no uncommitted changes (untracked files included) and, after a `git fetch`, isn't behind its upstream; otherwise the project fails here, untouched
 2. `ddev start` if the project was stopped (after a 5-second pause, unless it's the run's first start)
-3. `ddev sync-from-remote --database`
-4. `ddev composer update`
-5. `ddev drush updb -y`
-6. `ddev drush cex -y`
-7. `ddev deploy`
-8. Commit everything the run changed (`composer.lock`, exported config, files Composer copies in from core) as "Bulk automatic updates applied", then `git push`
-9. `ddev stop` if the project was stopped before
+3. `ddev composer update`
+4. If Composer changed nothing, skip to step 10; the summary lists the project as `NO UPDATES`
+5. `ddev sync-from-remote --database`
+6. `ddev drush updb -y`
+7. `ddev drush cex -y`
+8. `ddev deploy`
+9. Commit everything the run changed (`composer.lock`, exported config, files Composer copies in from core) as "Bulk automatic updates applied", then `git push`
+10. `ddev stop` if the project was stopped before
 
 A failing step aborts that project and moves on to the next. Ctrl-C stops the current project and skips the rest. The summary and log are written to `bulk-update.log` in the scanned folder. A rejected push fails the project and leaves the commit local; nothing is force-pushed.
 

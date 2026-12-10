@@ -25,10 +25,15 @@ case "${name}:$*" in
   ssh:*"; mysql "*)
     case "$(cat)" in *"SELECT COUNT"*) echo "${FAKE_TABLES:-5}" ;; esac ;;
   ssh:*mysqldump*) cat > /dev/null; echo dump ;;
-  git:*status*) printf '%s' "${FAKE_GIT_STATUS:-}" ;;
+  # bulk-update runs git status before the update (odd calls) and after it.
+  git:*status*)
+    if (( $(grep -c '^git status' "${CALLS}") % 2 )); then
+      printf '%s' "${FAKE_GIT_STATUS:-}"
+    else
+      printf '%s' "${FAKE_GIT_CHANGES:-${FAKE_GIT_STATUS:-}}"
+    fi ;;
   git:"rev-list --count HEAD..@{upstream}") echo "${FAKE_GIT_BEHIND:-0}" ;;
   git:"rev-parse --abbrev-ref @{upstream}") echo origin/main ;;
-  git:"diff --cached --quiet") exit "${FAKE_GIT_DIFF:-0}" ;;
 esac
 EOF
 chmod +x "${T}/bin/stub"
@@ -199,15 +204,25 @@ check "bulk-update pauses before every ddev start but the run's first" eval '[ "
 ddev start
 --
 sleep 5
-ddev start" ] && [ "$(grep -c "^ddev deploy$" "${CALLS}")" = 2 ]'
-check "bulk-update with nothing changed pushes without committing" eval '
-  has "${OUT}" "Nothing to commit." && not_called "git commit" && [ "$(grep -c "^git push$" "${CALLS}")" = 2 ]'
+ddev start" ]'
+check "bulk-update without Composer updates moves on right after composer update" eval '
+  [ "$(grep -c "^ddev composer update$" "${CALLS}")" = 2 ] && has "${OUT}" "No Composer updates, nothing else to do." &&
+  has "${OUT}" "NO UPDATES   alpha" && has "${OUT}" "NO UPDATES   group/beta" &&
+  not_called "ddev sync-from-remote" && not_called "ddev drush" && not_called "ddev deploy" &&
+  not_called "git add" && not_called "git push" && [ "$(grep -c "^ddev stop$" "${CALLS}")" = 2 ]'
 
-FAKE_GIT_DIFF=1 run bash -c "echo y | '${R}/alpha/.ddev/commands/host/bulk-update'"
-check "bulk-update commits the run's changes after deploy, then pushes" eval '[ "${STATUS}" = 0 ] &&
-  [ "$(grep -A4 "^ddev deploy$" "${CALLS}" | head -5)" = "ddev deploy
+FAKE_GIT_CHANGES=" M composer.lock" run bash -c "echo y | '${R}/alpha/.ddev/commands/host/bulk-update'"
+check "bulk-update with Composer updates syncs, updates, deploys, then commits and pushes" eval '[ "${STATUS}" = 0 ] &&
+  has "${OUT}" " M composer.lock" && has "${OUT}" "OK           alpha" && has "${OUT}" "OK           group/beta" &&
+  [ "$(grep -A10 "^ddev composer update$" "${CALLS}" | head -11)" = "ddev composer update
+sleep 5
+git status --porcelain
+ddev sync-from-remote --database
+ddev drush updb -y
+ddev drush cex -y
+sleep 5
+ddev deploy
 git add -A
-git diff --cached --quiet
 git commit -q -m Bulk automatic updates applied
 git --no-pager show --stat --format=%h %s HEAD" ] && [ "$(grep -c "^git push$" "${CALLS}")" = 2 ]'
 
