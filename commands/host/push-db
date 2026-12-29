@@ -40,7 +40,7 @@ step() {
 }
 
 step "Checking ${SITE_ENV}..."
-remote_ssh "test -x ${REMOTE_PATH}/vendor/drush/drush/drush" ||
+remote_ssh "test -f ${REMOTE_PATH}/vendor/autoload.php" ||
   die "No code in ${REMOTE_PATH} yet; run 'ddev deploy' first."
 TABLES="$(remote_table_count)"
 if [ "${TABLES}" != 0 ]; then
@@ -52,9 +52,23 @@ if [ "${TABLES}" != 0 ]; then
 fi
 
 step "Dumping the local database (cache, session and log tables as structure only)..."
+# mysqldump gets DDEV's credentials from the web container's ~/.my.cnf, which
+# makes Drush 15's sql:dump fail.
+DUMP_CMD=(ddev exec mysqldump --single-transaction --quick --no-tablespaces)
+read -r -a STRUCTURE_ONLY <<< "$(ddev mysql -uroot -proot -N -e "SELECT table_name FROM information_schema.tables WHERE table_schema = '${LOCAL_DB}' AND table_name REGEXP '^(cache_.*|cachetags|sessions|watchdog)\$'" | tr '\r\n' '  ')"
+IGNORE=()
+for table in ${STRUCTURE_ONLY[@]+"${STRUCTURE_ONLY[@]}"}; do
+  IGNORE+=("--ignore-table=${LOCAL_DB}.${table}")
+done
 # MariaDB 11 prepends a sandbox-mode line that MySQL and older MariaDB clients reject.
-ddev drush sql:dump --structure-tables-key=common |
-  sed '1{/enable the sandbox mode/d;}' |
+{
+  "${DUMP_CMD[@]}" ${IGNORE[@]+"${IGNORE[@]}"} "${LOCAL_DB}"
+  # Without table names this would dump, and so empty, every table.
+  if [ ${#STRUCTURE_ONLY[@]} -gt 0 ]; then
+    "${DUMP_CMD[@]}" --no-data "${LOCAL_DB}" "${STRUCTURE_ONLY[@]}"
+  fi
+} |
+  sed '/^\/\*M!999999.*enable the sandbox mode/d' |
   gzip -c > "${DUMP}"
 echo "  $(du -h "${DUMP}" | cut -f1) compressed"
 
@@ -70,6 +84,6 @@ if [ "${PUSH_FILES}" = 1 ]; then
 fi
 
 step "Rebuilding caches on ${SITE_ENV}..."
-remote_drush cache:rebuild
+remote_cli cache:rebuild
 
 echo "Done in ${SECONDS}s."

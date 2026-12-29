@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #ddev-generated
-## Description: Rsync the code to a remote environment and run drush deploy there
+## Description: Rsync the code to a remote environment and run the deploy command (dr or drush) there
 ## Usage: deploy [environment] [--dry-run]
 ## Example: "ddev deploy", "ddev deploy --dry-run" to preview what rsync would change
 
@@ -28,7 +28,8 @@ if [ ! -f "${LOCAL_BASE}/${SETTINGS}" ]; then
   die "Remote settings not found: ${SETTINGS}"
 fi
 if [ "${DRUSH_DEPLOY}" = true ] && [ ! -f "${LOCAL_BASE}/${CONFIG_DIR}/core.extension.yml" ]; then
-  die "No exported config in ${CONFIG_DIR}/, run: ddev drush config:export"
+  set_local_cli
+  die "No exported config in ${CONFIG_DIR}/, run: ${LOCAL_CLI[*]} config:export"
 fi
 
 # Excluded paths are also protected from --delete. files/ is excluded except
@@ -79,4 +80,4 @@ if [ "$(remote_table_count)" = 0 ]; then
   echo "The remote database is empty; publish the local one with: ddev push-db"
   exit 0
 fi
-remote_drush deploy -y
+remote_cli deploy

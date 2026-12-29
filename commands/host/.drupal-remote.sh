@@ -94,18 +94,35 @@ remote_ssh() {
   ssh -p "${SSH_PORT}" "${REMOTE}" "$@"
 }
 
-# Runs the env's own drush on the server. A TTY is requested when there is
-# one, so Ctrl-C reaches the remote process.
-remote_drush() {
-  local tty=() uri=""
+# Drush up to 13 has its own CLI, started by drush.php. Drush 15 adds its
+# commands to core's vendor/bin/dr instead, and its `drush` only prints an error.
+DRUSH_CLI="vendor/drush/drush/drush.php"
+
+# set_local_cli [project dir]: sets LOCAL_CLI to the project's drush or dr, run
+# through DDEV without prompts.
+set_local_cli() {
+  if [ -f "${1:-${LOCAL_BASE}}/${DRUSH_CLI}" ]; then
+    LOCAL_CLI=(ddev drush -y)
+  else
+    LOCAL_CLI=(ddev dr -n)
+  fi
+}
+
+# Runs a command with the env's own drush or dr on the server, without prompts.
+# The server picks, as its Drush can be older than the local one until the next
+# deploy. A TTY is requested when there is one, so Ctrl-C reaches the remote
+# process.
+remote_cli() {
+  local tty=() uri="" args
   if [ -t 0 ] && [ -t 1 ]; then
     tty=(-t)
   fi
   if [ -n "${URI}" ]; then
-    uri=" --uri=$(printf '%q' "${URI}")"
+    uri="$(printf '%q' "${URI}")"
   fi
+  args="$(printf ' %q' "$@")"
   ssh ${tty[@]+"${tty[@]}"} -p "${SSH_PORT}" "${REMOTE}" \
-    "cd ${REMOTE_PATH} && vendor/drush/drush/drush${uri}$(printf ' %q' "$@")"
+    "cd ${REMOTE_PATH} && if [ -f ${DRUSH_CLI} ]; then vendor/drush/drush/drush${uri:+ --uri=${uri}} -y${args}; else vendor/bin/dr${uri:+ --url=${uri}} -n${args}; fi"
 }
 
 # parse_setting <file> <key>: a value from a settings file. Handles both the

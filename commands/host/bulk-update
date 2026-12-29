@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #ddev-generated
-## Description: Run composer update in every drupal-remote project next to this one; sync, updb, cex, deploy, commit and push those with updates
+## Description: Run composer update in every drupal-remote project next to this one; sync, update the database, export config, deploy, commit and push those with updates
 ## Usage: bulk-update
 ## Example: "ddev bulk-update" from ~/sites/a lists ~/sites/*, ~/sites/*/* and ~/sites/*/*/* projects that have this add-on, then asks before updating them
 #
@@ -10,8 +10,8 @@
 # A project with uncommitted changes (untracked files included) or behind its
 # upstream is not touched; otherwise everything the run changes is committed
 # and pushed after the deploy. If `composer update` changes nothing, the run
-# moves on to the next project right away: no database sync, updb, cex,
-# deploy, commit or push.
+# moves on to the next project right away: no database sync, updatedb,
+# config:export, deploy, commit or push.
 # A failing step aborts the current project and the run moves on to the next
 # one. Projects that were stopped before the run are stopped again afterwards.
 # Progress and the final summary are also written to bulk-update.log in the
@@ -191,11 +191,12 @@ update_site() {
     sleep 5 &&
     step check_updates &&
     if (( UPDATED )); then
-      # updb and cex must run on a copy of the production database; files
-      # aren't needed, so --database rather than --files.
+      # updatedb and config:export must run on a copy of the production
+      # database; files aren't needed, so --database rather than --files.
       step ddev sync-from-remote --database &&
-        step ddev drush updb -y &&
-        step ddev drush cex -y &&
+        set_local_cli "${PWD}" &&
+        step "${LOCAL_CLI[@]}" updatedb &&
+        step "${LOCAL_CLI[@]}" config:export &&
         # Give Mutagen time to copy the exported config to the host, which is
         # where `ddev deploy` rsyncs from.
         sleep 5 &&

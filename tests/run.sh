@@ -25,6 +25,7 @@ case "${name}:$*" in
   ssh:*"; mysql "*)
     case "$(cat)" in *"SELECT COUNT"*) echo "${FAKE_TABLES:-5}" ;; esac ;;
   ssh:*mysqldump*) cat > /dev/null; echo dump ;;
+  ddev:"mysql "*information_schema*) printf '%s' "${FAKE_STRUCTURE_ONLY:-}" ;;
   # bulk-update runs git status before the update (odd calls) and after it.
   git:*status*)
     if (( $(grep -c '^git status' "${CALLS}") % 2 )); then
@@ -132,14 +133,19 @@ check "two environments are a usage error" eval '[ "${STATUS}" = 1 ] && has "${O
 
 run "${T}/single/.ddev/commands/host/sync-from-remote"
 check "sync: config only" eval '[ "${STATUS}" = 0 ] &&
-  called "ssh -p 222 deploy@203.0.113.10 cd ~/public_html/example.com && vendor/drush/drush/drush --uri=https://example.com config:export -y" &&
+  called "ssh -p 222 deploy@203.0.113.10 cd ~/public_html/example.com && if [ -f vendor/drush/drush/drush.php ]; then vendor/drush/drush/drush --uri=https://example.com -y config:export; else vendor/bin/dr --url=https://example.com -n config:export; fi" &&
   called "rsync -av --checksum --delete -e ssh -p 222 deploy@203.0.113.10:~/public_html/example.com/config/sync/ ${T}/single/config/sync/" &&
   not_called "mysqldump" && not_called "ddev"'
 FAKE_GIT_STATUS=" M config/sync/system.site.yml" run "${T}/single/.ddev/commands/host/sync-from-remote"
 check "sync: refuses uncommitted config" eval '[ "${STATUS}" = 1 ] && has "${OUT}" "config/sync/ has uncommitted changes" && ! ssh_called'
 run "${T}/single/.ddev/commands/host/sync-from-remote" --database
 check "sync --database: dump and import" eval '[ "${STATUS}" = 0 ] && called "mysqldump" &&
-  called "ddev import-db --database=db" && called "ddev drush cache:rebuild" && not_called "files/"'
+  called "ddev import-db --database=db" && called "ddev dr -n cache:rebuild" && not_called "files/"'
+mkdir -p "${T}/single/vendor/drush/drush"
+touch "${T}/single/vendor/drush/drush/drush.php"
+run "${T}/single/.ddev/commands/host/sync-from-remote" --database
+check "sync --database with Drush 13: drush instead of dr" eval '[ "${STATUS}" = 0 ] &&
+  called "ddev drush -y cache:rebuild" && not_called "ddev dr "'
 run "${T}/multi/.ddev/commands/host/sync-from-remote" live --files
 check "sync another env --files: its DB and files, no cache rebuild" eval '[ "${STATUS}" = 0 ] &&
   called "ddev import-db --database=db" && called "web/sites/default/files/" && not_called "cache:rebuild"'
@@ -151,10 +157,10 @@ check "deploy --dry-run: rsync only" eval '[ "${STATUS}" = 0 ] && called "rsync 
   called "--filter=P web/sites/default/files/.htaccess --include web/sites/default/files/ --include web/sites/default/files/.htaccess --exclude web/sites/default/files/*" &&
   called "--exclude /legacy_site/ --exclude /*.log ${T}/single/ deploy@203.0.113.10:~/public_html/example.com/" && ! ssh_called'
 run "${T}/single/.ddev/commands/host/deploy"
-check "deploy: drush deploy when the remote DB has tables" eval '[ "${STATUS}" = 0 ] &&
-  called "drush --uri=https://example.com deploy -y"'
+check "deploy: deploy command when the remote DB has tables" eval '[ "${STATUS}" = 0 ] &&
+  called "drush --uri=https://example.com -y deploy; else vendor/bin/dr --url=https://example.com -n deploy; fi"'
 FAKE_TABLES=0 run "${T}/single/.ddev/commands/host/deploy"
-check "deploy: no drush deploy on an empty remote DB" eval '[ "${STATUS}" = 0 ] && has "${OUT}" "ddev push-db" && not_called "deploy -y"'
+check "deploy: no deploy command on an empty remote DB" eval '[ "${STATUS}" = 0 ] && has "${OUT}" "ddev push-db" && not_called "-n deploy"'
 run "${T}/multi/.ddev/commands/host/deploy" --dry-run
 check "deploy with SETTINGS_TARGET: env settings uploaded separately" eval '[ "${STATUS}" = 0 ] &&
   called "--exclude /web/sites/default/settings.remote.php --exclude /web/sites/default/settings.remote.live.php --exclude /web/sites/default/settings.remote.dev.php" &&
@@ -162,6 +168,18 @@ check "deploy with SETTINGS_TARGET: env settings uploaded separately" eval '[ "$
 echo 'REMOTE_DEPLOY_DRUSH=false' >> "${T}/single/.ddev/.env.drupal-remote"
 run "${T}/single/.ddev/commands/host/deploy"
 check "deploy with REMOTE_DEPLOY_DRUSH=false: rsync only" eval '[ "${STATUS}" = 0 ] && called "rsync" && ! ssh_called'
+
+# --- push-db ---------------------------------------------------------------------
+
+FAKE_TABLES=0 FAKE_STRUCTURE_ONLY=$'cache_data\nsessions\n' run "${T}/single/.ddev/commands/host/push-db"
+check "push-db: cache and session tables as structure only" eval '[ "${STATUS}" = 0 ] &&
+  called "mysqldump --single-transaction --quick --no-tablespaces --ignore-table=db.cache_data --ignore-table=db.sessions db" &&
+  called "mysqldump --single-transaction --quick --no-tablespaces --no-data db cache_data sessions" && called "-n cache:rebuild; fi"'
+FAKE_TABLES=0 run "${T}/single/.ddev/commands/host/push-db"
+check "push-db: no structure-only dump without such tables" eval '[ "${STATUS}" = 0 ] &&
+  called "--no-tablespaces db" && not_called "--no-data"'
+run "${T}/single/.ddev/commands/host/push-db"
+check "push-db: refuses a remote DB with tables" eval '[ "${STATUS}" = 1 ] && has "${OUT}" "Re-run with --force" && not_called "mysqldump"'
 
 # --- get-files, env --------------------------------------------------------------
 
@@ -208,7 +226,7 @@ ddev start" ]'
 check "bulk-update without Composer updates moves on right after composer update" eval '
   [ "$(grep -c "^ddev composer update$" "${CALLS}")" = 2 ] && has "${OUT}" "No Composer updates, nothing else to do." &&
   has "${OUT}" "NO UPDATES   alpha" && has "${OUT}" "NO UPDATES   group/beta" &&
-  not_called "ddev sync-from-remote" && not_called "ddev drush" && not_called "ddev deploy" &&
+  not_called "ddev sync-from-remote" && not_called "ddev dr" && not_called "ddev deploy" &&
   not_called "git add" && not_called "git push" && [ "$(grep -c "^ddev stop$" "${CALLS}")" = 2 ]'
 
 FAKE_GIT_CHANGES=" M composer.lock" run bash -c "echo y | '${R}/alpha/.ddev/commands/host/bulk-update'"
@@ -218,8 +236,8 @@ check "bulk-update with Composer updates syncs, updates, deploys, then commits a
 sleep 5
 git status --porcelain
 ddev sync-from-remote --database
-ddev drush updb -y
-ddev drush cex -y
+ddev dr -n updatedb
+ddev dr -n config:export
 sleep 5
 ddev deploy
 git add -A

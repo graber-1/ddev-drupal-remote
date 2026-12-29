@@ -29,7 +29,7 @@ if [ -n "$(git -C "${LOCAL_BASE}" status --porcelain -- "${CONFIG_DIR}")" ]; the
 fi
 
 echo "Exporting config on ${SITE_ENV}..."
-remote_drush config:export -y
+remote_cli config:export
 
 echo "Syncing ${CONFIG_DIR}/ from ${SITE_ENV}..."
 rsync -av --checksum --delete -e "ssh -p ${SSH_PORT}" \
@@ -60,7 +60,8 @@ fi
 
 if [ "${SYNC_DATABASE}" = 1 ] && [ "${SITE_ENV}" = "$(current_env)" ]; then
   echo "Rebuilding Drupal cache..."
-  ddev drush cache:rebuild || true
+  set_local_cli
+  "${LOCAL_CLI[@]}" cache:rebuild || true
 fi
 
 echo "Done."

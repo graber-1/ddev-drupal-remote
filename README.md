@@ -18,7 +18,7 @@ ddev dotenv set .ddev/.env.drupal-remote --remote-ssh-host=ssh.example.com --rem
 Requirements:
 
 - SSH key access to the server, plus `rsync`, `mysql`, `mysqldump` and `gzip` there.
-- Drupal with drush in `vendor/` in the remote project root, and the remote config sync folder at the same relative path as the local one (`config/sync` by default).
+- Drupal with Drush 13 or 15 in `vendor/` in the remote project root (see [Drush and dr](#drush-and-dr)), and the remote config sync folder at the same relative path as the local one (`config/sync` by default).
 - Each environment's database credentials in a local settings file (`web/sites/default/settings.remote.php` by default). `deploy` uploads it, and the other commands read the database credentials from it. Keep it out of git.
 
 ## Commands
@@ -27,14 +27,20 @@ All commands take an optional environment name; without it they use the current 
 
 | Command | What it does |
 |---|---|
-| `ddev sync-from-remote [env] [--database\|--files]` | Runs `drush config:export` on the remote and rsyncs its config folder into the local one. Refuses to run if the local config folder has uncommitted changes. `--database` also imports the remote database, and `--files` also pulls files. |
-| `ddev deploy [env] [--dry-run]` | Rsyncs the code with `--delete`, then runs `drush deploy` there. Public files are left alone except `files/.htaccess`. If the remote database is empty, it skips `drush deploy` and points to `push-db`. `--dry-run` only shows what rsync would change. |
+| `ddev sync-from-remote [env] [--database\|--files]` | Runs `config:export` on the remote and rsyncs its config folder into the local one. Refuses to run if the local config folder has uncommitted changes. `--database` also imports the remote database, and `--files` also pulls files. |
+| `ddev deploy [env] [--dry-run]` | Rsyncs the code with `--delete`, then runs the `deploy` command there. Public files are left alone except `files/.htaccess`. If the remote database is empty, it skips the `deploy` command and points to `push-db`. `--dry-run` only shows what rsync would change. |
 | `ddev get-files [env]` | Pulls `REMOTE_FILES_PATHS` from the remote. |
 | `ddev push-db [env] [--force] [--files]` | Replaces the remote database with the local one. Cache, session and log tables go as structure only. A remote database that already has tables needs `--force` and a typed confirmation. `--files` also uploads public files. |
 | `ddev env [env]` | Shows or switches the local environment. |
 | `ddev bulk-update` | See [Bulk update](#bulk-update). |
 
-Database passwords go to the remote over stdin, never on a command line. Remote drush runs over SSH (`cd <path> && vendor/drush/drush/drush`); no drush alias is needed.
+Database passwords go to the remote over stdin, never on a command line. Remote commands run over SSH in the project root; no drush alias is needed.
+
+## Drush and dr
+
+Drush 15 has no CLI of its own: it adds its commands to Drupal core's `vendor/bin/dr`. The add-on uses `drush` where Drush 13 or older is installed and `dr` otherwise. It checks locally and on the server separately, so a project can be upgraded locally first and `ddev deploy` brings the server along.
+
+To move a project to `dr`, run `ddev composer require drush/drush:^15 -W`. It needs Drupal 11.5 and, for `ddev dr`, DDEV v1.25.3. Before deploying, replace `drush` in the server's cron jobs and scripts, because Drush 15's `drush` only prints an error.
 
 ## Configuration
 
@@ -46,7 +52,7 @@ Database passwords go to the remote over stdin, never on a command line. Remote 
 | `REMOTE_SSH_PORT` | `22` | SSH port |
 | `REMOTE_ENVIRONMENTS` | `live` | Space-separated environment names; the first is the default |
 | `REMOTE_<ENV>_PATH` | required | Project root on the server, e.g. `~/public_html/example.com` (no spaces) |
-| `REMOTE_<ENV>_URI` | – | Passed to remote drush as `--uri` |
+| `REMOTE_<ENV>_URI` | – | Passed to remote drush as `--uri`, to dr as `--url` |
 | `REMOTE_<ENV>_SETTINGS` | `web/sites/default/settings.remote.php` | Local settings file with that environment's database credentials |
 | `REMOTE_<ENV>_CONFIG_DIR` | `config/sync` for the first environment, `config/<env>` for others | Config sync folder, the same locally and remotely |
 | `REMOTE_<ENV>_LOCAL_DB` | `db` for the first environment, `<env>` for others | DDEV database the environment is imported into |
@@ -54,7 +60,7 @@ Database passwords go to the remote over stdin, never on a command line. Remote 
 | `REMOTE_SETTINGS_TARGET` | – | If set, `deploy` keeps every environment's settings file out of the main rsync and uploads the deployed environment's file to this path |
 | `REMOTE_ENV_VAR` | `SITE_ENV` | Variable `ddev env` sets in `.ddev/.env.web` |
 | `REMOTE_DEPLOY_EXCLUDES` | – | Extra space-separated rsync excludes for `deploy` |
-| `REMOTE_DEPLOY_DRUSH` | `true` | `false` makes `deploy` rsync only |
+| `REMOTE_DEPLOY_DRUSH` | `true` | `false` makes `deploy` rsync only, with either CLI |
 | `REMOTE_FILES_PATHS` | `web/sites/default/files` | Space-separated folders `get-files` pulls |
 | `REMOTE_BULK_UPDATE` | `true` | `false` leaves the project out of `bulk-update` |
 
@@ -95,8 +101,8 @@ if ($site_env !== 'live') {
 3. `ddev composer update`
 4. If Composer changed nothing, skip to step 10; the summary lists the project as `NO UPDATES`
 5. `ddev sync-from-remote --database`
-6. `ddev drush updb -y`
-7. `ddev drush cex -y`
+6. `ddev dr -n updatedb` (or `ddev drush -y updatedb`)
+7. `ddev dr -n config:export` (or `ddev drush -y config:export`)
 8. `ddev deploy`
 9. Commit everything the run changed (`composer.lock`, exported config, files Composer copies in from core) as "Bulk automatic updates applied", then `git push`
 10. `ddev stop` if the project was stopped before

@@ -47,7 +47,8 @@ TABLES="$(ddev mysql -uroot -proot -N -e "SELECT COUNT(*) FROM information_schem
 if [ "${TABLES}" = 0 ]; then
   echo "Database '${LOCAL_DB}' is empty, pull it with: ddev sync-from-remote --database"
 else
-  ddev drush cache:rebuild
+  set_local_cli
+  "${LOCAL_CLI[@]}" cache:rebuild
 fi
 
 echo "Now on ${SITE_ENV}."
